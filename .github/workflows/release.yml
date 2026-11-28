@@ -1,0 +1,81 @@
+name: Build and release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify release tag
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Install dependencies
+        run: |
+          npm ci
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Check, test, and build
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+          npm run release:build
+          python3 scripts/check-release.py
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-assets
+          path: |
+            dist/*.py
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist/
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --json isDraft > release-status.json; then
+            if ! jq -e '.isDraft' release-status.json > /dev/null; then
+              echo 'This release is already published. Leaving its assets intact.'
+              exit 0
+            fi
+            gh release upload "$GITHUB_REF_NAME" ./*.py ./*.zip ./SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" ./*.py ./*.zip ./SHA256SUMS \
+              --verify-tag --draft --title "KS Doorbell Intercom $GITHUB_REF_NAME" \
+              --notes-file "../release-notes/$GITHUB_REF_NAME.md"
+          fi
