@@ -5,6 +5,8 @@ to [Kiosk Satellite's built-in intercom](https://kiosksatellite.com/docs/interco
 A doorbell press can ring multiple kiosks. Answer on any kiosk for two-way
 audio and optional door video, or call the doorbell from the kiosk's menu.
 
+**AI-generated code.** This plugin's source code was generated with ChatGPT.
+
 ## Install
 
 1. Download `install-ks-doorbell-intercom-0.3.0.py` from the GitHub release.
