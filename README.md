@@ -18,13 +18,13 @@ audio and optional door video, or call the doorbell from the kiosk's menu.
    npm ci
    npm run build
    npm run release:build
-   python3 dist/install-ks-doorbell-intercom-0.3.0.py
+   python3 dist/install-ks-doorbell-intercom-0.3.1.py
    ```
 
    Enter the Scrypted HTTPS management address and admin login when prompted.
    The device appears as **Front Door Intercom** in Scrypted, and an upgrade
    uses the same plugin ID and saved settings as earlier builds. The build
-   also creates `dist/ks-doorbell-intercom-0.3.0.zip` for SDK deployment.
+   also creates `dist/ks-doorbell-intercom-0.3.1.zip` for SDK deployment.
 2. In Kiosk Satellite, enable **Remote Administration** and **Intercom**. Use
    **Ring** answer mode to choose where to answer. Enable intercom video for
    door video. Keep Intercom's **Encrypt communications** off for this version.
@@ -51,6 +51,10 @@ LAN address.
 4. For a Ring camera using Scrypted's **WebRTC** extension, set **Stream ID**
    to `webrtc`. Keep **Door video** enabled for a picture during the call or
    turn it off for audio-only. Video uses Scrypted's FFmpeg libx264 encoder.
+5. Leave **Video frame ratio** on **Source** to send the camera's native frame
+   without scaling. If Kiosk Satellite crops a feed to fill the screen,
+   choose the kiosk's screen ratio, such as **16:10**. The bridge adds black
+   bars around the picture to fit that ratio without zooming.
 
 The plugin starts listening when a doorbell button and kiosk address are set
 and the intercom key is saved. Existing 0.2.0 door entries are imported on
@@ -67,10 +71,13 @@ upgrade, including the caller name, selected devices, stream, and video setting.
    automatically. Two-way audio and optional door video use the native call
    screen. The kiosk's own camera can stay off.
 
-The doorbell advertises using IPv4 mDNS. The kiosk must receive the service's
-announcements and reach the bridge's advertised TCP port. On Linux Docker,
+The bridge sends IPv4 mDNS announcements on the network interfaces it uses
+to reach the configured kiosks. It also sends the announcement directly to
+each configured kiosk on UDP 5353. The kiosk must receive an announcement
+and reach the bridge's advertised TCP port. On Linux Docker,
 host networking lets the Scrypted plugin use the host's LAN address and
-ports. Across VLANs, discovery needs mDNS forwarding as well as IP routing.
+ports. Across VLANs, allow routed UDP 5353 to configured kiosks or forward multicast
+mDNS between the networks.
 The bridge logs each door's advertised address and port. Allow calls from
 kiosks defaults to off, including when you upgrade an existing configuration.
 

@@ -27,11 +27,11 @@ function load(name, mocks = {}) {
 const wire = load('wire');
 function loadBridge(sdk, announce = () => {}) {
     const discovery = load('discovery', {
-        'multicast-dns': () => Object.assign(new EventEmitter(), {
-            respond(answers, done) {
+        'multicast-dns': options => Object.assign(new EventEmitter(), {
+            respond(answers, target, done) {
                 const packet = dns.encode({ type: 'response', answers });
-                announce(dns.decode(packet).answers);
-                done(null);
+                announce(dns.decode(packet).answers, options, typeof target === 'object' ? target : undefined);
+                (done ?? target)(null);
             },
             destroy() {},
         }),
@@ -65,8 +65,9 @@ async function exerciseCall(t, reverse) {
     const temp = mkdtempSync(path.join(tmpdir(), 'ks-intercom-'));
     t.after(() => rmSync(temp, { recursive: true, force: true }));
     const fixture = path.join(temp, 'camera.mkv');
+    const sourceSize = reverse ? '350x622' : '320x240';
     const render = spawnSync('ffmpeg', ['-v', 'error',
-        '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=12',
+        '-f', 'lavfi', '-i', `testsrc=size=${sourceSize}:rate=12`,
         '-f', 'lavfi', '-i', 'sine=frequency=600:sample_rate=48000',
         '-t', '6', '-c:v', 'mpeg4', '-c:a', 'aac', '-ac', '2', fixture]);
     assert.equal(render.status, 0, String(render.stderr));
@@ -173,6 +174,7 @@ async function exerciseCall(t, reverse) {
     const panelUrl = 'http://127.0.0.1:' + port;
     const doors = [{ name: 'Front Door', eventDeviceId: 'press', cameraId: 'camera',
         panelUrl, streamId: 'webrtc', allowCalls: reverse,
+        videoFit: reverse ? '16:10' : undefined,
         additionalPanels: reverse ? [] : ['http://127.0.0.1:' + sparePort] }];
     if (reverse) doors.push({
         name: 'Side Door', eventDeviceId: 'sidePress', cameraId: 'sideCamera',
@@ -224,9 +226,14 @@ async function exerciseCall(t, reverse) {
             createFFmpegMediaObject: async media => media,
         },
     };
-    const Bridge = loadBridge(sdk, records => {
+    const Bridge = loadBridge(sdk, (records, options, target) => {
         const entries = records.find(record => record.type === 'TXT').data.map(field => field.toString());
-        if (entries.includes('name=Front Door')) advertised.resolve(records);
+        if (entries.includes('name=Front Door') && target) {
+            assert.equal(options.interface, '127.0.0.1');
+            assert.equal(options.bind, '0.0.0.0');
+            assert.deepEqual(target, { address: '127.0.0.1', port: 5353 });
+            advertised.resolve(records);
+        }
         if (entries.includes('name=Side Door')) secondDoor.resolve(records);
     });
     const bridge = new Bridge();
@@ -300,8 +307,8 @@ async function exerciseCall(t, reverse) {
     const video = await incomingVideo.promise;
     assert.equal(announcedVideo, true);
     assert.equal(video[0], 1);
-    assert.equal(video.readUInt16BE(1), 640);
-    assert.equal(video.readUInt16BE(3), 360);
+    assert.equal(video.readUInt16BE(1), reverse ? 1024 : 320);
+    assert.equal(video.readUInt16BE(3), reverse ? 640 : 240);
     assert.ok(video.includes(Buffer.from([0, 0, 0, 1, 0x67])));
     assert.equal((await endCall()).status, 200);
     await stopped.promise;
@@ -310,6 +317,21 @@ async function exerciseCall(t, reverse) {
 test('door rings both kiosks and first answer wins', { timeout: 12000 }, t => exerciseCall(t, false));
 test('portal discovers two doors and calls one with audio and video', { timeout: 12000 },
     t => exerciseCall(t, true));
+
+test('video framing reports portrait dimensions across arbitrary input chunks', () => {
+    const encoded = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi',
+        '-i', 'testsrc=size=350x622:rate=12', '-frames:v', '4', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-profile:v', 'baseline', '-tune', 'zerolatency',
+        '-x264-params', 'aud=1:repeat-headers=1', '-f', 'h264', 'pipe:1']);
+    assert.equal(encoded.status, 0, String(encoded.stderr));
+    const frames = [];
+    const decoder = new wire.VideoFrames((frame, key, size) => frames.push({ frame, key, size }));
+    for (let i = 0; i < encoded.stdout.length; i += 79)
+        decoder.push(encoded.stdout.subarray(i, i + 79));
+    assert.equal(frames.length, 3);
+    assert.equal(frames[0].key, true);
+    for (const { size } of frames) assert.deepEqual(size, { width: 350, height: 622 });
+});
 
 test('door settings migrate legacy entries and accept devices from the pickers', async () => {
     const oldDoor = { name: 'Existing door', eventDeviceId: 'press', cameraId: 'media',

@@ -8,17 +8,17 @@ import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 import { createServer as createTcpServer, Socket } from 'node:net';
 import WebSocket from 'ws';
 import {
-    AudioFrames, FRAME_SIZE, sign, verify, VIDEO_HEIGHT, VIDEO_WIDTH, VideoFrames, videoPacket,
+    AudioFrames, FRAME_SIZE, sign, verify, VideoFrames, VideoSize, videoPacket,
 } from './wire';
 
-import { DoorDiscovery, localAddress, VERSION } from './discovery';
+import { DoorDiscovery, discoveryRoute, VERSION } from './discovery';
 import { CALL_PATH, DoorPeer, PeerInvite } from './peer';
 
 const { systemManager, mediaManager } = sdk;
 type Camera = ScryptedDevice & VideoCamera & Intercom;
 type Door = {
     name: string; eventDeviceId: string; cameraId: string; panelUrl: string;
-    additionalPanels?: string[]; video?: boolean; streamId?: string;
+    additionalPanels?: string[]; video?: boolean; streamId?: string; videoFit?: string;
 };
 
 type DoorSettings = Door & { id: string; allowCalls?: boolean };
@@ -28,6 +28,16 @@ const MAX_DOORS = 8;
 const DOORS_GROUP = 'Doorbells';
 const PRESS_FILTER = `interfaces.includes('${ScryptedInterface.BinarySensor}')`;
 const CAMERA_FILTER = `interfaces.includes('${ScryptedInterface.VideoCamera}') && interfaces.includes('${ScryptedInterface.Intercom}')`;
+const VIDEO_FITS = ['Source', '16:9', '16:10', '4:3', '9:16', '10:16', '3:4'];
+
+function videoFilter(fit: string | undefined): string {
+    if (!fit || fit === 'Source' || !VIDEO_FITS.includes(fit))
+        return 'pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0,setsar=1,fps=12';
+    const [width, height] = fit.split(':').map(Number);
+    // Pad to an exact screen ratio with even offsets for 4:2:0 output.
+    const size = `ceil(max(iw/${width}\\,ih/${height})/2)*2`;
+    return `pad=${width}*${size}:${height}*${size}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12`;
+}
 
 function panelOrigin(value: string): string {
     const url = new URL(value);
@@ -104,6 +114,8 @@ class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
                 { key: 'name', title: 'Caller name', value: door.name,
                     description: 'Leave blank to use the doorbell device name.' },
                 { key: 'video', title: 'Door video', type: 'boolean', value: door.video !== false },
+                { key: 'videoFit', title: 'Video frame ratio', choices: VIDEO_FITS, value: door.videoFit || 'Source',
+                    description: 'Use Source for the original framing. If the kiosk crops the edges, choose its screen ratio to add black bars without zooming.' },
                 { key: 'streamId', title: 'Stream ID (optional)', value: door.streamId || '',
                     description: 'Leave blank for the default camera stream. Use webrtc for the Scrypted WebRTC stream on Ring.' },
                 { key: 'allowCalls', title: 'Allow calls from kiosks', type: 'boolean', value: door.allowCalls === true,
@@ -158,6 +170,10 @@ class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
                     break;
                 case 'name': door.name = text; break;
                 case 'allowCalls': door.allowCalls = value === true || value === 'true'; break;
+                case 'videoFit':
+                    if (!VIDEO_FITS.includes(text)) throw new Error('Choose a video frame ratio.');
+                    door.videoFit = text === 'Source' ? undefined : text;
+                    break;
                 case 'video': door.video = value === true || value === 'true'; break;
                 case 'streamId': door.streamId = text || undefined; break;
                 default: return;
@@ -243,13 +259,23 @@ class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
             return call;
         }, warn);
         this.peers.push(peer);
-        const panel = new URL(door.panelUrl);
-        void Promise.all([peer.start(), localAddress(panel.hostname, Number(panel.port) || 80)])
-            .then(([port, address]) => {
+        const routes = Promise.allSettled([door.panelUrl, ...(door.additionalPanels || [])].map(url => {
+            const panel = new URL(url);
+            return discoveryRoute(panel.hostname, Number(panel.port) || 80);
+        }));
+        void Promise.all([peer.start(), routes])
+            .then(([port, candidates]) => {
                 if (!this.peers.includes(peer)) return;
+                const routes = candidates.flatMap(candidate => {
+                    if (candidate.status === 'fulfilled') return [candidate.value];
+                    warn(candidate.reason);
+                    return [];
+                });
+                if (!routes.length) throw new Error('No IPv4 route to a configured kiosk.');
                 this.discovery ??= new DoorDiscovery(error => this.console.warn('Doorbell discovery: ' + error.message));
-                this.discovery.publish(id, door.name, address, port);
-                this.console.log(`${door.name}: available in Call a kiosk at ${address}:${port}`);
+                this.discovery.publish(id, door.name, port, routes);
+                const addresses = [...new Set(routes.map(route => route.local))];
+                this.console.log(`${door.name}: announced in Call a kiosk on port ${port} via ${addresses.join(', ')}`);
             }).catch(error => {
                 warn(error);
                 peer.close();
@@ -508,7 +534,7 @@ class DoorCall {
         });
     }
 
-    private sendVideo(frame: Buffer, key: boolean) {
+    private sendVideo(frame: Buffer, key: boolean, size: VideoSize) {
         const video = this.video;
         if (video?.readyState !== WebSocket.OPEN) return;
         if (!this.videoAnnounced && key) {
@@ -523,7 +549,7 @@ class DoorCall {
         if (this.videoWaitingKey && !key) return;
         this.videoWaitingKey = false;
         this.videoSent++;
-        video.send(videoPacket(frame, key));
+        video.send(videoPacket(frame, key, size));
     }
 
     private async listen() {
@@ -538,7 +564,7 @@ class DoorCall {
         if (this.ended) return;
         const videoArgs = this.videoEnabled ? [
             '-map', '0:v:0', '-an', '-vf',
-            `scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12`,
+            videoFilter(this.door.videoFit),
             '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
             '-pix_fmt', 'yuv420p', '-profile:v', 'baseline', '-g', '12', '-sc_threshold', '0',
             '-x264-params', 'aud=1:repeat-headers=1', '-b:v', '650k',
@@ -549,7 +575,7 @@ class DoorCall {
             '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1', ...videoArgs],
         { stdio: this.videoEnabled ? ['ignore', 'pipe', 'ignore', 'pipe'] : ['ignore', 'pipe', 'ignore'] });
         if (this.videoEnabled) {
-            const frames = new VideoFrames((frame, key) => this.sendVideo(frame, key));
+            const frames = new VideoFrames((frame, key, size) => this.sendVideo(frame, key, size));
             decoder.stdio[3]?.on('data', (chunk: Buffer) => frames.push(chunk));
         }
         const pcm = new AudioFrames();
