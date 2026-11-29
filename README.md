@@ -7,7 +7,7 @@ audio and optional door video, or call the doorbell from the kiosk's menu.
 
 **AI-generated code.** This plugin's source code was generated with ChatGPT, and checked by a human.
 
-**Suppoprted Devices.** This plugin has only been tested with the two doorbells i own, a Tapo D225 and a Ring Peephole Cam 1. Both function perfectly from any device running Kiosk Satellite in my house.
+**Supported Devices.** This plugin has only been tested with the two doorbells i own, a Tapo D225 and a Ring Peephole Cam 1. Both function perfectly from any device running Kiosk Satellite in my house.
 
 ## Install
 
