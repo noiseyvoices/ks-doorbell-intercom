@@ -9,18 +9,22 @@ audio and optional door video, or call the doorbell from the kiosk's menu.
 
 ## Install
 
-1. Download `install-ks-doorbell-intercom-0.3.0.py` from the GitHub release.
-   Run it from any computer that can reach Scrypted and has Python 3.8 or newer.
+1. On a computer that can reach Scrypted, use Git, Node.js 24, and Python 3.8
+   or newer to clone the repository, build the plugin, and run its installer.
 
    ```sh
-   python3 install-ks-doorbell-intercom-0.3.0.py
+   git clone https://github.com/noiseyvoices/ks-doorbell-intercom.git
+   cd ks-doorbell-intercom
+   npm ci
+   npm run build
+   npm run release:build
+   python3 dist/install-ks-doorbell-intercom-0.3.0.py
    ```
 
    Enter the Scrypted HTTPS management address and admin login when prompted.
-   The installer deploys the prebuilt plugin. The device appears as
-   **Front Door Intercom** in Scrypted, and an upgrade uses the same plugin ID
-   and saved settings as earlier builds. The `ks-doorbell-intercom-0.3.0.zip`
-   asset contains the SDK deployment package if you prefer that workflow.
+   The device appears as **Front Door Intercom** in Scrypted, and an upgrade
+   uses the same plugin ID and saved settings as earlier builds. The build
+   also creates `dist/ks-doorbell-intercom-0.3.0.zip` for SDK deployment.
 2. In Kiosk Satellite, enable **Remote Administration** and **Intercom**. Use
    **Ring** answer mode to choose where to answer. Enable intercom video for
    door video. Keep Intercom's **Encrypt communications** off for this version.
