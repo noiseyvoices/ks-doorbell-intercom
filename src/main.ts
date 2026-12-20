@@ -12,7 +12,7 @@ import {
 } from './wire';
 
 import { DoorDiscovery, discoveryRoute, VERSION } from './discovery';
-import { CALL_PATH, DoorPeer, PeerInvite } from './peer';
+import { bearer, CALL_PATH, DoorPeer, PeerInvite, readJson, SIGNALING_LIMITS } from './peer';
 
 const { systemManager, mediaManager } = sdk;
 type Camera = ScryptedDevice & VideoCamera & Intercom;
@@ -54,8 +54,28 @@ async function request(url: URL, body?: object, token?: string) {
         headers: body ? { 'content-type': 'application/json', authorization: 'Bearer ' + token } : {},
         body: body ? JSON.stringify(body) : undefined,
     });
-    if (!response.ok) throw new Error('Kiosk returned HTTP ' + response.status + '.');
-    return response.json();
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('Kiosk returned HTTP ' + response.status + '.');
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Kiosk returned an empty intercom response.');
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) return JSON.parse(Buffer.concat(chunks, bytes).toString());
+            bytes += value.byteLength;
+            if (bytes > 16384) {
+                await reader.cancel();
+                throw new Error('Kiosk intercom response is too large.');
+            }
+            chunks.push(value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
 }
 
 class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
@@ -65,7 +85,7 @@ class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
     private starting?: Promise<number>;
     private peers: DoorPeer[] = [];
     private discovery?: DoorDiscovery;
-    private readonly server = createServer((req, res) => {
+    private readonly server = createServer(SIGNALING_LIMITS, (req, res) => {
         void this.signal(req, res).catch(() => {
             if (!res.headersSent) res.writeHead(400);
             res.end();
@@ -337,21 +357,12 @@ class FrontDoorIntercom extends ScryptedDeviceBase implements Settings {
     private async signal(req: IncomingMessage, res: ServerResponse) {
         const id = req.url?.match(/^\/api\/intercom\/call\/([\w-]+)$/)?.[1];
         const call = id && this.calls.get(id);
-        const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+        const token = bearer(req);
         if (req.method !== 'POST' || !call || !token || !call.authenticate(token)) {
             res.writeHead(403).end();
             return;
         }
-        let body = '';
-        req.setTimeout(4000, () => req.destroy());
-        for await (const chunk of req) {
-            body += chunk;
-            if (body.length > 4096) {
-                res.writeHead(413).end();
-                return;
-            }
-        }
-        const action = JSON.parse(body).action;
+        const { action } = await readJson(req);
         if (!['answer', 'decline', 'missed', 'hangup'].includes(action)) {
             res.writeHead(400).end();
             return;
@@ -432,8 +443,15 @@ class DoorCall {
         if (identity.key !== createHash('sha256').update(this.key).digest('hex').slice(0, 8))
             throw new Error('Intercom keys do not match.');
         if (identity.endpoint?.tls) throw new Error('This build requires HTTP intercom on the kiosk.');
+        if (typeof identity.id !== 'string' || !identity.id || identity.id.length > 128)
+            throw new Error('Kiosk did not return a valid intercom ID.');
         this.panel = new URL(admin);
-        if (Number.isInteger(identity.endpoint?.port)) this.panel.port = String(identity.endpoint.port);
+        const mediaPort = identity.endpoint?.port;
+        if (mediaPort !== undefined) {
+            if (!Number.isInteger(mediaPort) || mediaPort < 1 || mediaPort > 65535)
+                throw new Error('Kiosk did not return a valid intercom port.');
+            this.panel.port = String(mediaPort);
+        }
         this.panelId = identity.id;
         this.videoEnabled = this.door.video !== false && identity.video === true;
         const reply = await request(new URL(CALL_PATH, this.panel), {
@@ -520,7 +538,9 @@ class DoorCall {
         video.on('message', (data, binary) => {
             if (binary) {
                 // Acknowledge unsolicited panel video, without keeping or forwarding it.
-                video.send(JSON.stringify({ type: 'ack', n: ++this.videoReceived }));
+                this.videoReceived++;
+                if (video.readyState === WebSocket.OPEN && video.bufferedAmount < 4096)
+                    video.send(JSON.stringify({ type: 'ack', n: this.videoReceived }));
                 return;
             }
             try {
