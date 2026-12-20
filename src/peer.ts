@@ -5,6 +5,12 @@ import { VERSION } from './discovery';
 import { verify } from './wire';
 
 export const CALL_PATH = '/api/intercom/call';
+export const SIGNALING_LIMITS = {
+    requestTimeout: 5000,
+    headersTimeout: 5000,
+    connectionsCheckingInterval: 1000,
+};
+const MAX_TOKEN_LENGTH = 2048;
 
 export type PeerInvite = {
     callId: string;
@@ -29,7 +35,8 @@ export function json(res: ServerResponse, status: number, data: object) {
 }
 
 export function bearer(req: IncomingMessage): string | undefined {
-    return req.headers.authorization?.match(/^Bearer (\S{1,2048})$/)?.[1];
+    const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+    if (token && token.length <= MAX_TOKEN_LENGTH) return token;
 }
 
 export async function readJson(req: IncomingMessage) {
@@ -47,7 +54,7 @@ export async function readJson(req: IncomingMessage) {
 export class DoorPeer {
     private readonly seenInvites = new Set<string>();
     private readonly websockets = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
-    private readonly server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, (req, res) => {
+    private readonly server = createServer(SIGNALING_LIMITS, (req, res) => {
         void this.handle(req, res).catch(() => {
             if (!res.headersSent && !res.destroyed) json(res, 400, { error: 'Invalid intercom request.' });
         });
@@ -60,13 +67,13 @@ export class DoorPeer {
         warn: (error: Error) => void) {
         this.server.on('error', warn);
         this.server.on('upgrade', (req, socket, head) => {
-            const url = new URL(req.url || '/', 'http://localhost');
-            const match = url.pathname.match(/^\/api\/intercom\/(audio|video)\/([\w-]+)$/);
+            const match = req.url?.match(/^\/api\/intercom\/(audio|video)\/([\w-]{1,128})(?:\?([^\s#]*))?$/);
             const call = this.active;
             const kind = match?.[1] as 'audio' | 'video' | undefined;
+            const token = match && new URLSearchParams(match[3]).get('token');
             if (!kind || !call || match?.[2] !== call.id ||
                 !call.canAttach(kind, req.socket.remoteAddress) ||
-                !call.authenticate(url.searchParams.get('token') || '')) {
+                !token || token.length > MAX_TOKEN_LENGTH || !call.authenticate(token)) {
                 socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
                 return;
             }

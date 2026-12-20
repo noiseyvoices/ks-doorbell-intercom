@@ -1,7 +1,7 @@
 import { createSocket } from 'node:dgram';
 import mdns from 'multicast-dns';
 
-export const VERSION = '0.3.1';
+export const VERSION = '0.3.2';
 export const SERVICE = '_kiosk-satellite._tcp.local';
 
 type DiscoveryRoute = { local: string; kiosk: string };

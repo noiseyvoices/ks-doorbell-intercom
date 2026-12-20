@@ -20,21 +20,22 @@ audio and optional door video, or call the doorbell from the kiosk's menu.
    npm ci
    npm run build
    npm run release:build
-   python3 dist/install-ks-doorbell-intercom-0.3.1.py
+   python3 dist/install-ks-doorbell-intercom-0.3.2.py
    ```
 
    Enter the Scrypted HTTPS management address and admin login when prompted.
    The device appears as **Front Door Intercom** in Scrypted, and an upgrade
    uses the same plugin ID and saved settings as earlier builds. The build
-   also creates `dist/ks-doorbell-intercom-0.3.1.zip` for SDK deployment.
+   also creates `dist/ks-doorbell-intercom-0.3.2.zip` for SDK deployment.
 2. In Kiosk Satellite, enable **Remote Administration** and **Intercom**. Use
    **Ring** answer mode to choose where to answer. Enable intercom video for
    door video. Keep Intercom's **Encrypt communications** off for this version.
 3. Copy the actual **Intercom key** from the kiosk's settings into **Kiosk
    intercom key** in Scrypted. Under **Doorbells**, click **Add doorbell**.
 
-Plugin deployment uses HTTPS, usually on port 10443. Calls use HTTP and
-WebSockets on a trusted LAN, including a dynamically assigned callback port.
+Plugin deployment uses HTTPS, usually on port 10443. Calls send audio and video
+over unencrypted HTTP and WebSockets, including a dynamically assigned callback
+port. Keep those ports on a trusted LAN or private network.
 With Linux Docker, host networking lets kiosks reach that port on Scrypted's
 LAN address.
 

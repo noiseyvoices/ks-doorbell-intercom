@@ -1,6 +1,6 @@
 {
   "name": "front-door-intercom",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "license": "MIT",
   "scripts": {
@@ -24,7 +24,13 @@
     "@types/node": "^22.0.0",
     "@types/ws": "^8.18.2",
     "multicast-dns": "^7.2.5",
-    "ws": "^8.23.1"
+    "ws": "^8.23.4"
   },
-  "description": "Bridge Scrypted doorbells to Kiosk Satellite intercom calls."
+  "description": "Bridge Scrypted doorbells to Kiosk Satellite intercom calls.",
+  "overrides": {
+    "@scrypted/sdk": {
+      "adm-zip": "^0.6.1",
+      "@rollup/plugin-terser": "^1.1.0"
+    }
+  }
 }
